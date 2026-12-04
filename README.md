@@ -7,7 +7,7 @@ Dự án Rust độc lập dành cho Windows, nằm cạnh mã C# hiện có. Kh
 Yêu cầu Windows 10/11 có hỗ trợ Windows Graphics Capture, Rust toolchain MSVC và Visual Studio Build Tools (Desktop development with C++).
 
 ```powershell
-cd D:\workspace\karaokeapp\rust-recorder
+cd D:\Workspace\CNTT\tvu-record
 cargo run
 ```
 
@@ -19,7 +19,51 @@ cargo build --release
 
 File chạy: `target\release\rust-recorder.exe`. Không cần .NET, Python hoặc FFmpeg.
 
-## Tính năng
+### Build kèm Whisper và model để xuất SRT
+
+Thay vì chỉ chạy `cargo build --release`, dùng lệnh sau tại thư mục dự án:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+.\target\release\rust-recorder.exe
+```
+
+Script tự tải Whisper CLI và model nếu chưa có (cần Internet lần đầu), build ứng dụng, rồi chép CLI, các DLL và model vào cạnh file `.exe`. Những lần build sau dùng lại dữ liệu đã tải. Lệnh `cargo build` trực tiếp vẫn chỉ biên dịch ứng dụng.
+
+Khi mang sang máy khác, chép đủ ba mục từ `target\release`, giữ nguyên cấu trúc:
+
+```text
+rust-recorder.exe
+runtime/whisper/Release/   (Whisper CLI và các DLL)
+models/ggml-base.bin
+```
+
+Model nằm trong thư mục riêng, không được nhúng vào `.exe`. Máy nhận có thể xuất SRT offline sau khi chép đủ các mục trên.
+
+## Đóng gói và phát hành trên GitHub
+
+Tạo gói portable cho người dùng Windows x64:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
+```
+
+Kết quả: `dist/tvu-record-0.1.0-windows-x64.zip` và file kiểm tra SHA256. ZIP chứa ứng dụng, Whisper CLI/DLL, model, hướng dẫn và giấy phép Whisper. Người dùng giải nén toàn bộ rồi mở `rust-recorder.exe`, không cần cài Rust hoặc tải model riêng. Không đưa model vào Git; đính kèm ZIP trong GitHub Releases.
+
+Workflow `.github/workflows/release.yml` chạy trên Windows, kiểm tra bằng `cargo test --locked`, build và đóng gói. Có thể chạy thủ công tại **Actions → Package Windows release → Run workflow**, rồi tải gói trong phần Artifacts của lần chạy.
+
+Để tạo bản phát hành, commit và push các thay đổi trước, sau đó đẩy tag trùng phiên bản trong `Cargo.toml`:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Workflow tạo **bản nháp** tại https://github.com/tanmaiii/tvu-record/releases có ZIP và SHA256. Tải ZIP xuống, giải nén vào thư mục khác và thử ghi hình, âm thanh, xuất SRT. Sau khi kiểm tra, chọn **Publish release** để người dùng tải về. Các lần phát hành tiếp theo cần tăng `version` trong `Cargo.toml` và dùng tag mới tương ứng.
+
+Gói hiện chưa có chữ ký số hoặc bộ cài; Windows có thể hiển thị cảnh báo ứng dụng chưa được nhận diện. Cần kiểm tra trên máy Windows khác trước khi công bố. Quy trình đóng gói cần Internet để tải tài nguyên và giấy phép.
+
+## Tính năng ứng dụng
 
 - Bố cục hai cột: bảng nguồn ghi (độ phân giải/vị trí) bên trái, xem trước bên phải; nhóm âm thanh/FPS và nút điều khiển phía dưới. Có tab màn hình/cửa sổ và chọn tất cả màn hình.
 - FPS có thể chọn 15/24/30/60; giới hạn tần suất capture và cấu hình encoder, không đảm bảo FPS cố định khi nguồn ít thay đổi.

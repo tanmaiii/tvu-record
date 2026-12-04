@@ -1,4 +1,5 @@
 /target/
 /runtime/
 /models/
+/dist/
 *.mp4
