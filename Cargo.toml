@@ -1,0 +1,19 @@
+[package]
+name = "rust-recorder"
+version = "0.1.0"
+edition = "2024"
+description = "Standalone Windows screen recorder"
+
+[dependencies]
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.15"
+windows-capture = "2.0.1"
+wasapi = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.62.2", features = ["Media_Editing", "Media_MediaProperties", "Media_Transcoding", "Storage", "Storage_Search", "Foundation", "Win32_System_WinRT", "Win32_System_Performance", "Win32_Storage_FileSystem", "Win32_System_Power"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
