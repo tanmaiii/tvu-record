@@ -7,6 +7,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 
 # Download once; subsequent builds reuse the local CLI and model.
 & (Join-Path $PSScriptRoot 'setup-whisper.ps1')
+& (Join-Path $PSScriptRoot 'setup-ffmpeg.ps1')
 
 Push-Location $projectRoot
 try {
@@ -21,9 +22,13 @@ try {
     Get-ChildItem -LiteralPath (Join-Path $projectRoot 'runtime/whisper/Release') |
         Copy-Item -Destination $runtimeDestination -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $projectRoot 'models/ggml-base.bin') -Destination $modelDestination -Force
+    $ffmpegDestination = Join-Path $releaseFolder 'runtime/ffmpeg'
+    New-Item -ItemType Directory -Force $ffmpegDestination | Out-Null
+    Get-ChildItem -LiteralPath (Join-Path $projectRoot 'runtime/ffmpeg') |
+        Copy-Item -Destination $ffmpegDestination -Recurse -Force
 
     Write-Host "Build complete: $releaseFolder"
-    Write-Host 'To distribute, copy rust-recorder.exe together with the runtime and models folders.'
+    Write-Host 'To distribute, copy tvu-record.exe together with the runtime and models folders.'
 } finally {
     Pop-Location
 }

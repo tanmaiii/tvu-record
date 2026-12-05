@@ -11,7 +11,7 @@ $stage = Join-Path $projectRoot ("target/package-" + [guid]::NewGuid().ToString(
 $package = Join-Path $stage $packageName
 New-Item -ItemType Directory -Force $dist, $package | Out-Null
 $release = Join-Path $projectRoot 'target/release'
-Copy-Item -LiteralPath (Join-Path $release 'rust-recorder.exe') -Destination $package
+Copy-Item -LiteralPath (Join-Path $release 'tvu-record.exe') -Destination $package
 Copy-Item -LiteralPath (Join-Path $release 'runtime'), (Join-Path $release 'models') -Destination $package -Recurse
 
 $notices = Join-Path $package 'licenses'
@@ -21,9 +21,10 @@ Invoke-WebRequest 'https://raw.githubusercontent.com/openai/whisper/v20250625/LI
 @'
 TVU Record - Windows 10/11 x64
 
-Giai nen toan bo thu muc, sau do mo rust-recorder.exe.
+Giai nen toan bo thu muc, sau do mo tvu-record.exe.
 Giu runtime va models ben canh file exe. Khong can cai Rust.
 Whisper CLI va model da kem theo; xuat SRT khong can Internet.
+FFmpeg LGPL da kem theo trong runtime/ffmpeg de ghep hinh va tieng.
 Bat Ghi am thanh va Xuat loi noi ra SRT truoc khi ghi.
 Khi dung, doi luu/nhan dang hoan tat truoc khi dong ung dung.
 

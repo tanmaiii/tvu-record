@@ -9,19 +9,7 @@ use std::{
     thread,
     time::Duration,
 };
-use windows::{
-    Foundation::TimeSpan,
-    Media::{
-        Editing::{BackgroundAudioTrack, MediaClip, MediaComposition},
-        Transcoding::TranscodeFailureReason,
-    },
-    Storage::{CreationCollisionOption, StorageFile, StorageFolder},
-    Win32::{
-        Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
-        System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
-    },
-    core::HSTRING,
-};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 const RATE: u64 = 48_000;
@@ -188,6 +176,12 @@ impl Wav {
         self.frames += bytes.len() as u64 / ALIGN;
         Ok(())
     }
+    fn append_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        self.silence_until(offset)?;
+        let frames = bytes.len() as u64 / ALIGN;
+        let skip = self.frames.saturating_sub(offset).min(frames) as usize * ALIGN as usize;
+        self.append(&bytes[skip..])
+    }
     fn finalize(&mut self) -> Result<(), Error> {
         let size = (self.frames * ALIGN) as u32;
         self.file.seek(SeekFrom::Start(0))?;
@@ -211,6 +205,41 @@ impl Wav {
 impl Drop for Wav {
     fn drop(&mut self) {
         let _ = self.finalize();
+    }
+}
+
+#[derive(Default)]
+struct PacketTimeline {
+    anchor: Option<(u64, u64)>, // device frame index, WAV frame index
+    started: bool,
+}
+
+impl PacketTimeline {
+    fn offset(&mut self, info: &wasapi::BufferInfo, written: u64, clock_offset: u64) -> u64 {
+        if info.flags.timestamp_error {
+            // Neither device position nor QPC is reliable for this packet.
+            // Keep its samples contiguous; re-anchor the next valid packet.
+            self.anchor = None;
+            let offset = if self.started { written } else { clock_offset };
+            self.started = true;
+            return offset;
+        }
+        if !info.flags.data_discontinuity
+            && let Some((device, output)) = self.anchor
+            && let Some(delta) = info.index.checked_sub(device)
+        {
+            // Device positions are sample-accurate. Repeated QPC conversion
+            // would insert/drop samples when packet timestamps jitter.
+            return output.saturating_add(delta);
+        }
+        let offset = if self.started && self.anchor.is_none() && !info.flags.data_discontinuity {
+            written
+        } else {
+            clock_offset
+        };
+        self.anchor = Some((info.index, offset));
+        self.started = true;
+        offset
     }
 }
 
@@ -246,6 +275,7 @@ fn capture(source: &Source, session: &Session) -> Result<AudioFile, Error> {
     let origin = clock()?;
     crate::journal::write_json(&session.path.with_extension("origin.json"), &origin)?;
     client.start_stream()?;
+    let mut timeline = PacketTimeline::default();
     let mut checkpoint = std::time::Instant::now();
     let result = (|| -> Result<(), Error> {
         while !session.stop.load(Ordering::Acquire) {
@@ -265,12 +295,10 @@ fn capture(source: &Source, session: &Session) -> Result<AudioFile, Error> {
                 } else {
                     info.timestamp as i64
                 };
-                let offset =
+                let clock_offset =
                     ((timestamp - origin).max(0) as u128 * RATE as u128 / 10_000_000) as u64;
-                wav.silence_until(offset)?;
-                let skip =
-                    wav.frames.saturating_sub(offset).min(count as u64) as usize * ALIGN as usize;
-                wav.append(&bytes[skip..count as usize * ALIGN as usize])?;
+                let offset = timeline.offset(&info, wav.frames, clock_offset);
+                wav.append_at(offset, &bytes[..count as usize * ALIGN as usize])?;
             }
             if checkpoint.elapsed() >= Duration::from_secs(5) {
                 wav.finalize()?;
@@ -323,115 +351,88 @@ pub fn repair_wav(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Render to a new file, then replace the requested destination only after success.
+/// Mux the encoded video without decoding it through MediaComposition.
+/// Keep both original inputs until the new MP4 is validated and published.
 pub fn merge(
     video: &Path,
     output: &Path,
     audio: &AudioFile,
     video_origin: i64,
-    dimensions: (u32, u32),
+    _dimensions: (u32, u32),
 ) -> Result<(), Error> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
     static MERGE_LOCK: Mutex<()> = Mutex::new(());
     let _merge = MERGE_LOCK
         .lock()
         .map_err(|_| "Luồng ghép âm thanh trước gặp sự cố")?;
-    let _com = Com::new()?;
-    let video_file =
-        StorageFile::GetFileFromPathAsync(&HSTRING::from(video.to_string_lossy().as_ref()))?
-            .join()?;
-    let audio_file =
-        StorageFile::GetFileFromPathAsync(&HSTRING::from(audio.path.to_string_lossy().as_ref()))?
-            .join()?;
-    let clip = MediaClip::CreateFromFileAsync(&video_file)?
-        .join()
-        .map_err(|error| format!("Đọc video: {error}"))?;
-    clip.SetVolume(0.0)?;
-    let track = BackgroundAudioTrack::CreateFromFileAsync(&audio_file)?
-        .join()
-        .map_err(|error| format!("Đọc WAV: {error}"))?;
-    let offset = video_origin - audio.origin;
-    if offset >= 0 {
-        let duration = track.OriginalDuration()?.Duration;
-        if offset >= duration {
-            return Err("Âm thanh không có khoảng thời gian trùng với video".into());
-        }
-        track.SetTrimTimeFromStart(TimeSpan { Duration: offset })?;
-    } else {
-        track.SetDelay(TimeSpan { Duration: -offset })?;
-    }
-    let trim_start = offset.max(0);
-    let delay = (-offset).max(0);
-    let available = (clip.OriginalDuration()?.Duration - delay).max(0);
-    if available == 0 {
-        return Err("Âm thanh bắt đầu sau khi video kết thúc".into());
-    }
-    let trim_end = (track.OriginalDuration()?.Duration - trim_start - available).max(0);
-    track.SetTrimTimeFromEnd(TimeSpan { Duration: trim_end })?;
-    let composition = MediaComposition::new()?;
-    composition.Clips()?.Append(&clip)?;
-    composition.BackgroundAudioTracks()?.Append(&track)?;
-    let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(
-        output
+    let roots = [
+        std::env::current_exe()?
             .parent()
-            .ok_or("Thiếu thư mục đầu ra")?
-            .to_string_lossy()
-            .as_ref(),
-    ))?
-    .join()?;
-    let name = format!(
-        "{}.merging.mp4",
+            .ok_or("Thiếu đường dẫn ứng dụng")?
+            .to_path_buf(),
+        std::env::current_dir()?,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+    ];
+    let executable = roots.iter()
+        .map(|root| root.join("runtime/ffmpeg/bin/ffmpeg.exe"))
+        .find(|path| path.is_file())
+        .ok_or("Thiếu FFmpeg để ghép âm thanh. Chạy scripts/setup-ffmpeg.ps1 hoặc dùng gói ZIP đầy đủ.")?;
+    let offset = video_origin
+        .checked_sub(audio.origin)
+        .ok_or("Timestamp âm thanh không hợp lệ")?;
+    let seconds = offset.unsigned_abs() as f64 / 10_000_000.0;
+    let filter = if offset >= 0 {
+        format!("atrim=start={seconds:.7},asetpts=PTS-STARTPTS,apad")
+    } else {
+        // Delay in samples preserves sub-millisecond QPC alignment.
+        let samples = (offset.unsigned_abs() as u128 * RATE as u128 / 10_000_000) as u64;
+        format!("asetpts=PTS-STARTPTS,adelay={samples}S:all=1,apad")
+    };
+    let rendered = output.with_file_name(format!(
+        "{}.{}.merging.mp4",
         output
             .file_stem()
             .ok_or("Thiếu tên video")?
-            .to_string_lossy()
-    );
-    let destination = folder
-        .CreateFileAsync(
-            &HSTRING::from(&name),
-            CreationCollisionOption::GenerateUniqueName,
-        )?
-        .join()?;
-    let rendered = PathBuf::from(destination.Path()?.to_string());
-    let profile = composition.CreateDefaultEncodingProfile()?;
-    profile.Video()?.SetWidth(dimensions.0)?;
-    profile.Video()?.SetHeight(dimensions.1)?;
-    let result = composition
-        .RenderToFileWithProfileAsync(
-            &destination,
-            windows::Media::Editing::MediaTrimmingPreference::Precise,
-            &profile,
-        )?
-        .join()
-        .map_err(|error| format!("Ghép video: {error}"))?;
-    if result != TranscodeFailureReason::None {
+            .to_string_lossy(),
+        clock()?
+    ));
+    let result = Command::new(executable)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i"])
+        .arg(video)
+        .arg("-i")
+        .arg(&audio.path)
+        .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af"])
+        .arg(filter)
+        .args([
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-shortest",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&rendered)
+        .stdin(Stdio::null())
+        .output()?;
+    if !result.status.success() {
         return Err(format!(
-            "Ghép âm thanh thất bại: {result:?}. File tạm: {}",
+            "Ghép video bằng FFmpeg thất bại ({}): {}. Giữ file tạm: {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim(),
             rendered.display()
         )
         .into());
     }
-    // Release WinRT references before renaming.
-    drop(destination);
-    drop(composition);
-    drop(track);
-    drop(clip);
-    drop(video_file);
-    drop(audio_file);
     crate::journal::valid_mp4(&rendered)?;
     crate::journal::sync_media(&rendered)?;
-    let from: Vec<u16> = rendered.as_os_str().encode_wide().chain(Some(0)).collect();
-    let to: Vec<u16> = output.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(
-            windows::core::PCWSTR(from.as_ptr()),
-            windows::core::PCWSTR(to.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )?;
-    }
+    crate::journal::publish(&rendered, output)?;
     std::fs::remove_file(video)?;
     Ok(())
 }
-use std::os::windows::ffi::OsStrExt;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -442,6 +443,86 @@ mod tests {
     }
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn packet_clock_jitter_does_not_insert_silence_or_cut_the_waveform() {
+        let path = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!("audio-jitter-{}.wav", std::process::id()));
+        let mut expected = vec![0; 240 * ALIGN as usize];
+        {
+            let mut wav = Wav::new(&path).unwrap();
+            let mut timeline = PacketTimeline::default();
+            for packet in 0..200u64 {
+                let mut samples = Vec::new();
+                for index in packet * 480..(packet + 1) * 480 {
+                    let sample = ((index as f64 * 997.0 * std::f64::consts::TAU / RATE as f64)
+                        .sin()
+                        * 12000.0) as i16;
+                    samples.extend_from_slice(&sample.to_le_bytes());
+                    samples.extend_from_slice(&(-sample).to_le_bytes());
+                }
+                let info = wasapi::BufferInfo::new(0, 5000 + packet * 480, 0);
+                let jitter = if packet == 0 {
+                    0
+                } else {
+                    [2, -2, 1, -1][packet as usize % 4]
+                };
+                let clock_offset = (240 + packet as i64 * 480 + jitter) as u64;
+                let offset = timeline.offset(&info, wav.frames, clock_offset);
+                wav.append_at(offset, &samples).unwrap();
+                expected.extend_from_slice(&samples);
+            }
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[44..], expected);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn packet_timeline_preserves_actual_losses_and_resets_after_discontinuity() {
+        let mut timeline = PacketTimeline::default();
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(0, 1000, 0), 0, 240),
+            240
+        );
+        // One 480-frame packet was actually lost. Preserve the 480-frame gap.
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(0, 1960, 0), 720, 1201),
+            1200
+        );
+        // A device reset invalidates the old frame counter; QPC restores timing.
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(1, 0, 0), 1680, 2400),
+            2400
+        );
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(0, 480, 0), 2880, 2882),
+            2880
+        );
+    }
+
+    #[test]
+    fn invalid_packet_timestamps_do_not_create_large_gaps_or_discard_audio() {
+        let mut timeline = PacketTimeline::default();
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(0, 1000, 0), 0, 240),
+            240
+        );
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(4, 0, 0), 720, 90000),
+            720
+        );
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(0, 1960, 0), 1200, 90000),
+            1200
+        );
+        assert_eq!(
+            timeline.offset(&wasapi::BufferInfo::new(0, 2440, 0), 1680, 90100),
+            1680
+        );
+    }
 
     #[test]
     fn wav_header_and_silence_preserve_the_audio_timeline() {
@@ -485,18 +566,33 @@ mod windows_tests {
             PathBuf::from(std::env::var_os("RUST_RECORDER_TEST_VIDEO").expect("video fixture"));
         let audio =
             PathBuf::from(std::env::var_os("RUST_RECORDER_TEST_AUDIO").expect("audio fixture"));
-        let output = video.with_file_name("integration-merged.mp4");
+        let folder = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!(
+                "merge-fixture-{}-{}",
+                std::process::id(),
+                clock().unwrap()
+            ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = folder.join("integration-merged.mp4");
         // Preserve the fixture because successful merge consumes its silent input.
-        let copy = video.with_file_name("integration-input.mp4");
+        let copy = folder.join("integration-input.mp4");
         std::fs::copy(&video, &copy).unwrap();
         merge(
             &copy,
             &output,
             &AudioFile {
                 path: audio,
-                origin: 0,
+                origin: std::env::var("RUST_RECORDER_TEST_AUDIO_ORIGIN")
+                    .ok()
+                    .map(|value| value.parse().unwrap())
+                    .unwrap_or(0),
             },
-            0,
+            std::env::var("RUST_RECORDER_TEST_VIDEO_ORIGIN")
+                .ok()
+                .map(|value| value.parse().unwrap())
+                .unwrap_or(0),
             (1920, 1080),
         )
         .unwrap();

@@ -7,7 +7,10 @@ use std::{
 };
 use windows_capture::{
     capture::{Context, GraphicsCaptureApiHandler},
-    encoder::{AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder},
+    encoder::{
+        AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder,
+        VideoSettingsSubType,
+    },
     frame::Frame,
     graphics_capture_api::InternalCaptureControl,
     monitor::Monitor,
@@ -70,6 +73,7 @@ pub fn sources() -> Result<Vec<Source>, Error> {
     for window in Window::enumerate()? {
         if let Ok(title) = window.title()
             && !title.trim().is_empty()
+            && title != crate::APP_NAME
             && title != "Rust Recorder"
         {
             sources.push(Source::Window(window, format!("Cửa sổ: {title}")));
@@ -147,7 +151,9 @@ impl GraphicsCaptureApiHandler for Capture {
         if self.encoder.is_none() {
             self.origin = Some(frame.timestamp()?.Duration);
             self.encoder = Some(VideoEncoder::new(
-                VideoSettingsBuilder::new(size.0, size.1).frame_rate(self.fps),
+                VideoSettingsBuilder::new(size.0, size.1)
+                    .sub_type(VideoSettingsSubType::H264)
+                    .frame_rate(self.fps),
                 AudioSettingsBuilder::default().disabled(true),
                 ContainerSettingsBuilder::default(),
                 &self.path,

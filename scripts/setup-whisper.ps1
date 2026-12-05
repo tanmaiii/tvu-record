@@ -18,4 +18,4 @@ if (-not (Test-Path -LiteralPath $model)) {
 }
 Write-Host "Whisper CLI: $executable"
 Write-Host "Multilingual base model: $model"
-Write-Host 'Enable audio recording and SRT export in Rust Recorder.'
+Write-Host 'Enable audio recording and SRT export in TVU Record.'

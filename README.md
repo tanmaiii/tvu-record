@@ -1,4 +1,4 @@
-# Rust Recorder
+# TVU Record
 
 Dự án Rust độc lập dành cho Windows, nằm cạnh mã C# hiện có. Không thay đổi solution, cấu hình hay dữ liệu KaraokeApp.
 
@@ -17,7 +17,11 @@ cargo run
 cargo build --release
 ```
 
-File chạy: `target\release\rust-recorder.exe`. Không cần .NET, Python hoặc FFmpeg.
+File chạy: `target\release\tvu-record.exe`. Không cần .NET hoặc Python. Ghép hình và tiếng dùng FFmpeg kèm trong gói phát hành. Khi chạy từ mã nguồn, cài công cụ này một lần:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-ffmpeg.ps1
+```
 
 ### Build kèm Whisper và model để xuất SRT
 
@@ -25,15 +29,15 @@ Thay vì chỉ chạy `cargo build --release`, dùng lệnh sau tại thư mục
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
-.\target\release\rust-recorder.exe
+.\target\release\tvu-record.exe
 ```
 
-Script tự tải Whisper CLI và model nếu chưa có (cần Internet lần đầu), build ứng dụng, rồi chép CLI, các DLL và model vào cạnh file `.exe`. Những lần build sau dùng lại dữ liệu đã tải. Lệnh `cargo build` trực tiếp vẫn chỉ biên dịch ứng dụng.
+Script tự tải Whisper CLI, model và FFmpeg nếu chưa có (cần Internet lần đầu), build ứng dụng, rồi chép CLI, các DLL và model vào cạnh file `.exe`. Những lần build sau dùng lại dữ liệu đã tải. Lệnh `cargo build` trực tiếp vẫn chỉ biên dịch ứng dụng.
 
 Khi mang sang máy khác, chép đủ ba mục từ `target\release`, giữ nguyên cấu trúc:
 
 ```text
-rust-recorder.exe
+tvu-record.exe
 runtime/whisper/Release/   (Whisper CLI và các DLL)
 models/ggml-base.bin
 ```
@@ -48,7 +52,7 @@ Tạo gói portable cho người dùng Windows x64:
 powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
 ```
 
-Kết quả: `dist/tvu-record-0.1.0-windows-x64.zip` và file kiểm tra SHA256. ZIP chứa ứng dụng, Whisper CLI/DLL, model, hướng dẫn và giấy phép Whisper. Người dùng giải nén toàn bộ rồi mở `rust-recorder.exe`, không cần cài Rust hoặc tải model riêng. Không đưa model vào Git; đính kèm ZIP trong GitHub Releases.
+Kết quả: `dist/tvu-record-0.1.0-windows-x64.zip` và file kiểm tra SHA256. ZIP chứa ứng dụng, Whisper CLI/DLL, model, FFmpeg, hướng dẫn và giấy phép đi kèm. Người dùng giải nén toàn bộ rồi mở `tvu-record.exe`, không cần cài Rust hoặc tải model riêng. Không đưa model vào Git; đính kèm ZIP trong GitHub Releases.
 
 Workflow `.github/workflows/release.yml` chạy trên Windows, kiểm tra bằng `cargo test --locked`, build và đóng gói. Có thể chạy thủ công tại **Actions → Package Windows release → Run workflow**, rồi tải gói trong phần Artifacts của lần chạy.
 
@@ -70,10 +74,11 @@ Gói hiện chưa có chữ ký số hoặc bộ cài; Windows có thể hiển 
 - Giao diện native egui, nền tối, dùng font Segoe UI của Windows để hỗ trợ tiếng Việt (dự phòng Arial/Tahoma).
 - Tick một hoặc nhiều màn hình/cửa sổ trong danh sách; bấm tên nguồn để xem trước trực tiếp, tối đa 4 lần/giây.
 - Chọn thư mục lưu; ứng dụng tạo `Recording_<timestamp>`. Tự lưu mỗi 15 phút thành `screen_01_part_00001.mp4`, `screen_01_part_00002.mp4`… cho từng nguồn.
-- Các nguồn được ghi đồng thời thành các file riêng, chưa ghép vào một video hoặc đồng bộ chính xác từng frame.
+- Các nguồn được ghi bằng H.264 và đồng thời thành các file riêng, chưa ghép vào một video hoặc đồng bộ chính xác từng frame. Bản ghi HEVC của phiên bản cũ vẫn có thể phục hồi bằng FFmpeg mà không mã hóa lại phần hình.
 - Xem trước tạm dừng trong lúc ghi để giảm tải.
-- Thu một WAV PCM16 stereo 48 kHz chung cho các màn hình trong mỗi đoạn 15 phút (khoảng 173 MB/đoạn). Khi chuyển đoạn hoặc dừng, ghép WAV vào từng video bằng Windows MediaComposition, bù độ lệch theo timestamp QPC và giữ độ phân giải/FPS cấu hình của bản hình.
-- Khi bật âm thanh, ghép có thể mã hóa lại video và mất thêm thời gian. Đợi trạng thái đã lưu trước khi mở file.
+- Thu một WAV PCM16 stereo 48 kHz chung cho các màn hình trong mỗi đoạn 15 phút (khoảng 173 MB/đoạn). Khi chuyển đoạn hoặc dừng, FFmpeg ghép WAV vào từng video, bù độ lệch theo timestamp QPC. Phần hình được sao chép nguyên trạng, chỉ mã hóa âm thanh sang AAC.
+- FFmpeg bản LGPL nằm trong `runtime/ffmpeg`, kèm giấy phép và thông tin nguồn. Script build và đóng gói tự tải và kèm thư mục này. Đợi trạng thái đã lưu trước khi mở file.
+- Các gói âm thanh được nối theo vị trí mẫu của thiết bị để tránh chèn/cắt mẫu do dao động timestamp. Timestamp QPC dùng để đặt mốc ban đầu và đồng bộ lại khi thiết bị báo gián đoạn; khoảng dữ liệu thực sự bị mất vẫn được bù bằng im lặng.
 - Chỉ xóa WAV/bản hình tạm sau khi hoàn tất; nếu thu âm hoặc ghép lỗi, báo đường dẫn file tạm để có thể phục hồi. File đầu ra cũ chỉ được thay thế sau khi ghép thành công.
 - Capture và mã hóa chạy ở luồng riêng; giao diện hiển thị trạng thái và thời gian.
 - Dừng ghi trước khi hoàn tất file; đóng giao diện trong lúc ghi sẽ yêu cầu dừng và chờ lưu.
@@ -109,7 +114,7 @@ cargo test writes_srt_before_capture_ends_and_resumes_without_duplicates -- --ig
 
 - Sau khi dừng và hoàn tất xử lý, nhật ký JSON, tiến độ nhận dạng, phụ đề theo đoạn âm thanh và SRT trống được gom vào `_internal`. Video và SRT có nội dung dùng cho phát lại nằm ở thư mục chính. File khóa phiên được ẩn; không xóa `_internal` nếu còn cần phục hồi. Bản mới tự đưa dữ liệu nội bộ về vị trí làm việc khi phục hồi.
 - Đoạn mới bắt đầu trong khi đoạn trước được lưu/ghép. Do khởi tạo lại phiên capture, có thể có khoảng hở nhỏ ở ranh giới; chưa bảo đảm liên tục chính xác từng frame.
-- Chỉ giữ một nhóm đoạn đang chờ ghép. Nếu nhóm trước chưa xong ở ranh giới kế tiếp, dừng có kiểm soát thay vì tích tụ vô hạn. Các phép ghép Windows chạy tuần tự để tránh xung đột codec.
+- Chỉ giữ một nhóm đoạn đang chờ ghép. Nếu nhóm trước chưa xong ở ranh giới kế tiếp, dừng có kiểm soát thay vì tích tụ vô hạn. Các phép ghép chạy tuần tự để giới hạn tải xử lý.
 - Kiểm tra dung lượng mỗi 2 giây, dự trữ ít nhất 1 GB cộng dung lượng bản hình đang chờ ghép. Lúc bắt đầu yêu cầu thêm không gian ước tính cho một đoạn ở bitrate 15 Mbps mỗi nguồn.
 - Theo dõi private memory, dừng nếu vượt 2 GB + 256 MB mỗi nguồn (không phải giới hạn tổng RAM/GPU toàn máy).
 - Giữ máy và màn hình thức trong lúc ghi/ghép bằng power request riêng; tự trả lại khi luồng kết thúc. Không ngăn được người dùng tắt máy, ngủ thủ công hoặc mất điện.

@@ -8,6 +8,8 @@ mod recorder;
 mod transcribe;
 mod ui;
 
+const APP_NAME: &str = "TVU Record";
+
 use eframe::egui;
 use std::{
     path::PathBuf,
@@ -674,9 +676,13 @@ fn configure_style(ctx: &egui::Context) {
 
 fn main() -> eframe::Result {
     eframe::run_native(
-        "Rust Recorder",
+        APP_NAME,
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/record.png"))
+                        .expect("Bundled application icon"),
+                )
                 .with_decorations(false)
                 .with_inner_size([1040.0, 640.0])
                 .with_min_inner_size([960.0, 600.0]),

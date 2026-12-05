@@ -72,6 +72,7 @@ pub fn lock(folder: &Path) -> Result<File, Error> {
 }
 
 fn registry() -> PathBuf {
+    // Preserve the legacy location so renamed builds can recover old sessions.
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)

@@ -2,4 +2,5 @@
 /runtime/
 /models/
 /dist/
+/recovered/
 *.mp4

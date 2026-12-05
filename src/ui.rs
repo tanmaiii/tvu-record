@@ -187,22 +187,25 @@ impl RecorderApp {
                     self.request_close(ctx);
                 }
 
-                ui.painter()
-                    .rect_filled(rect(x, y, 28.0, 28.0), 7, p.accent);
+                ui.painter().rect_filled(
+                    rect(x, y, 28.0, 28.0),
+                    7,
+                    egui::Color32::from_rgb(28, 31, 39),
+                );
                 ui.painter().circle_stroke(
                     egui::pos2(x + 14.0, y + 14.0),
-                    6.0,
-                    egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+                    8.3,
+                    egui::Stroke::new(1.3_f32, egui::Color32::WHITE),
                 );
                 ui.painter().circle_filled(
                     egui::pos2(x + 14.0, y + 14.0),
-                    3.0,
-                    egui::Color32::WHITE,
+                    5.9,
+                    egui::Color32::from_rgb(238, 55, 67),
                 );
                 text(
                     ui,
                     rect(x + 40.0, y, 150.0, 28.0),
-                    "Trình ghi màn hình",
+                    crate::APP_NAME,
                     15.0,
                     p.ink,
                 );
@@ -250,10 +253,23 @@ impl RecorderApp {
                     || self.started.map_or(0, |start| start.elapsed().as_secs()),
                     |time| time.as_secs(),
                 );
-                card(ui, rect(x, y, 204.0, 36.0), p.surface);
+                card(ui, rect(x, y, 224.0, 36.0), p.surface);
+                if !self.recordings.is_empty()
+                    && !self.stopping
+                    && let Some(started) = self.started
+                {
+                    if started.elapsed().as_millis() % 1000 < 500 {
+                        ui.painter().circle_filled(
+                            egui::pos2(x + 12.0, y + 18.0),
+                            4.5,
+                            egui::Color32::from_rgb(235, 55, 65),
+                        );
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
                 text(
                     ui,
-                    rect(x + 10.0, y, 82.0, 36.0),
+                    rect(x + 28.0, y, 82.0, 36.0),
                     &format!(
                         "{:02}:{:02}:{:02}",
                         seconds / 3600,
@@ -265,14 +281,14 @@ impl RecorderApp {
                 );
                 ui.painter().line_segment(
                     [
-                        egui::pos2(x + 99.0, y + 10.0),
-                        egui::pos2(x + 99.0, y + 26.0),
+                        egui::pos2(x + 119.0, y + 10.0),
+                        egui::pos2(x + 119.0, y + 26.0),
                     ],
                     egui::Stroke::new(1.0_f32, p.line),
                 );
                 text(
                     ui,
-                    rect(x + 110.0, y, 89.0, 36.0),
+                    rect(x + 130.0, y, 89.0, 36.0),
                     &format!(
                         "{} nguồn đã chọn",
                         self.selected.iter().filter(|value| **value).count()
@@ -282,7 +298,7 @@ impl RecorderApp {
                 );
                 if enabled(ui, self.session_folder.is_some(), |ui| {
                     ui.put(
-                        rect(x + 216.0, y, 120.0, 36.0),
+                        rect(x + 236.0, y, 120.0, 36.0),
                         button(ui, "Mở thư mục lưu"),
                     )
                 })
@@ -300,7 +316,7 @@ impl RecorderApp {
                     .is_some_and(|path| path.is_file());
                 if enabled(ui, has_srt, |ui| {
                     ui.put(
-                        rect(x + 344.0, y, 120.0, 36.0),
+                        rect(x + 364.0, y, 120.0, 36.0),
                         button(ui, "Mở vị trí file SRT"),
                     )
                 })
