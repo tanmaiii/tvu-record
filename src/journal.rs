@@ -240,28 +240,58 @@ pub fn recover(folder: &Path, mut saved: impl FnMut(PathBuf)) -> Result<(), Erro
             errors.push(format!("{}: {error}", segment.output.display()));
         }
     }
-    if let Err(error) = crate::transcribe::recover(folder) {
-        errors.push(format!("Phụ đề SRT: {error}"));
-    }
     if journal_count == 0 {
         return Err("Phiên chưa có nhật ký đoạn để phục hồi".into());
     }
+    let manifest_path = folder.join("session.json");
+    let mut manifest: Manifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    let mut media_ready = errors.is_empty();
+    let mut early_outputs = Vec::new();
+    if media_ready && manifest.join_segments && folder.join("transcription-config.json").is_file() {
+        match crate::assemble::finish(folder, true) {
+            Ok(result) => {
+                early_outputs = result.videos;
+                for output in &early_outputs {
+                    saved(output.clone());
+                }
+            }
+            Err(error) => {
+                media_ready = false;
+                errors.push(format!("Hoàn tất video dài: {error}"));
+            }
+        }
+    }
+    if let Err(error) = crate::transcribe::recover(folder) {
+        errors.push(format!("Phụ đề SRT: {error}"));
+    }
+    if !media_ready {
+        return Err(errors.join("\n").into());
+    }
+    if manifest.join_segments {
+        let result = crate::assemble::finish(folder, !errors.is_empty())?;
+        errors.extend(result.subtitle_errors);
+        for output in result.videos {
+            if !early_outputs.contains(&output) {
+                saved(output);
+            }
+        }
+    }
+    if errors.is_empty() {
+        for path in audio_paths {
+            cleanup_audio(&path);
+        }
+    }
+    manifest.phase = if errors.is_empty() {
+        "complete"
+    } else {
+        "interrupted"
+    }
+    .into();
+    write_json(&manifest_path, &manifest)?;
+    archive_internal(folder)?;
     if !errors.is_empty() {
         return Err(errors.join("\n").into());
     }
-    for path in audio_paths {
-        cleanup_audio(&path);
-    }
-    let manifest_path = folder.join("session.json");
-    let mut manifest: Manifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
-    if manifest.join_segments {
-        for output in crate::assemble::finish(folder)? {
-            saved(output);
-        }
-    }
-    manifest.phase = "complete".into();
-    write_json(&manifest_path, &manifest)?;
-    archive_internal(folder)?;
     Ok(())
 }
 

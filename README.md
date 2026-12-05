@@ -92,6 +92,7 @@ Gói hiện chưa có chữ ký số hoặc bộ cài; Windows có thể hiển 
 - `part_00001.srt` có mốc tương đối theo đoạn âm thanh; `screen_01_part_00001.srt` tương ứng từng video và bù độ lệch thời điểm bắt đầu hình/tiếng. Có thể mở video cùng phụ đề trùng tên trong trình phát hỗ trợ SRT.
 - Khi dừng, đợi nhận dạng và lưu hoàn tất để xuất cả phần âm thanh cuối. Nút **Mở vị trí file SRT** dẫn đến file của phiên.
 - Video dài có phụ đề cùng tên (`screen_01.srt`), được ghép theo thời lượng thực tế của từng đoạn video để giữ đúng mốc thời gian sau khi nối. `transcript.srt` vẫn giữ timeline âm thanh toàn phiên.
+- Video dài được lưu trước khi chờ nhận dạng hoàn tất. Lỗi SRT không chặn ghép video; giữ các đoạn tạm và WAV còn cần thiết để phục hồi phụ đề sau. Khi phục hồi, video đã ghép được giữ nguyên, chỉ cập nhật SRT. Ký tự Unicode không hợp lệ trong kết quả Whisper được thay bằng `�` để tránh dừng cả phiên nhận dạng; cần kiểm tra lại các từ đó.
 - Nhận dạng bằng Whisper chạy tại máy, không gửi âm thanh lên dịch vụ. Cần tải runtime/model một lần bằng `powershell -ExecutionPolicy Bypass -File .\scripts\setup-whisper.ps1`; sau đó có thể chạy offline.
 - Khi mang ứng dụng sang máy khác, chép cả thư mục `runtime/whisper/Release` (CLI và DLL) và `models/ggml-base.bin` bên cạnh executable, giữ nguyên cấu trúc thư mục.
 - Nhận dạng dùng thêm CPU. Model base có thể nhận sai, nhất là giọng hát, tiếng ồn hoặc từ nằm ở ranh giới 10 giây; cần kiểm tra nội dung trước khi sử dụng. Chưa có khung hiển thị lời trực tiếp trong giao diện.

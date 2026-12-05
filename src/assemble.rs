@@ -121,7 +121,12 @@ fn subtitles(parts: &[(PathBuf, f64)]) -> Result<String, Error> {
 
 /// Called with the session lock held, after capture and transcription stop.
 /// Commit all final files before removing any of the recoverable input segments.
-pub fn finish(folder: &Path) -> Result<Vec<PathBuf>, Error> {
+pub struct Finished {
+    pub videos: Vec<PathBuf>,
+    pub subtitle_errors: Vec<String>,
+}
+
+pub fn finish(folder: &Path, retain_parts: bool) -> Result<Finished, Error> {
     let mut groups: BTreeMap<u32, BTreeMap<u32, PathBuf>> = BTreeMap::new();
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
@@ -195,7 +200,6 @@ pub fn finish(folder: &Path) -> Result<Vec<PathBuf>, Error> {
                 .values()
                 .map(|path| Ok((path.clone(), duration(path)?)))
                 .collect::<Result<Vec<_>, Error>>()?;
-            let srt = subtitles(&timed)?;
             if parts.len() == 1 {
                 std::fs::copy(parts.values().next().unwrap(), &temporary)?;
             } else {
@@ -240,12 +244,6 @@ pub fn finish(folder: &Path) -> Result<Vec<PathBuf>, Error> {
             }
             journal::valid_mp4(&temporary)?;
             journal::sync_media(&temporary)?;
-            if !srt.is_empty() {
-                let srt_temp = output.with_extension("srt.new");
-                std::fs::write(&srt_temp, srt)?;
-                journal::sync_media(&srt_temp)?;
-                journal::publish(&srt_temp, &output.with_extension("srt"))?;
-            }
             journal::publish(&temporary, output)?;
         }
         journal::write_json(
@@ -256,21 +254,60 @@ pub fn finish(folder: &Path) -> Result<Vec<PathBuf>, Error> {
                 .collect::<Vec<_>>(),
         )?;
     }
-    for part in groups.values().flat_map(|parts| parts.values()) {
-        for path in [part.clone(), part.with_extension("srt")] {
-            match std::fs::remove_file(path) {
-                Ok(()) => (),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error.into()),
+    // Subtitle failure must never prevent committing the completed video.
+    // Retained parts also let recovery update SRT without rebuilding the video.
+    let mut subtitle_errors = Vec::new();
+    for (parts, output) in groups.values().zip(&outputs) {
+        if !parts.values().all(|path| path.is_file()) {
+            continue;
+        }
+        let result = (|| -> Result<(), Error> {
+            let timed = parts
+                .values()
+                .map(|path| Ok((path.clone(), duration(path)?)))
+                .collect::<Result<Vec<_>, Error>>()?;
+            let srt = subtitles(&timed)?;
+            if !srt.is_empty() {
+                let temporary = output.with_extension("srt.new");
+                std::fs::write(&temporary, srt)?;
+                journal::sync_media(&temporary)?;
+                journal::publish(&temporary, &output.with_extension("srt"))?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            subtitle_errors.push(format!("Phụ đề {}: {error}", output.display()));
+        }
+    }
+    if !retain_parts && subtitle_errors.is_empty() {
+        for part in groups.values().flat_map(|parts| parts.values()) {
+            for path in [part.clone(), part.with_extension("srt")] {
+                match std::fs::remove_file(path) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
     }
-    Ok(outputs)
+    Ok(Finished {
+        videos: outputs,
+        subtitle_errors,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn finish(folder: &Path) -> Result<Vec<PathBuf>, Error> {
+        let result = super::finish(folder, false)?;
+        assert!(
+            result.subtitle_errors.is_empty(),
+            "{:?}",
+            result.subtitle_errors
+        );
+        Ok(result.videos)
+    }
     #[test]
     fn validates_segment_names_and_subtitle_timestamps() {
         assert_eq!(part_name("screen_01_part_00002.mp4"), Some((1, 2)));
@@ -410,6 +447,60 @@ mod tests {
         assert_eq!(finish(&single).unwrap(), vec![single.join("screen_01.mp4")]);
         assert!(!input.exists());
         assert!((duration(&single.join("screen_01.mp4")).unwrap() - 2.0).abs() < 0.1);
+
+        // A failing recognizer and malformed SRT must still leave a finished
+        // video; recovery can later repair subtitles without rejoining media.
+        let pending = root.join("pending-srt");
+        std::fs::create_dir(&pending).unwrap();
+        let part = pending.join("screen_01_part_00001.mp4");
+        std::fs::write(&part, &before).unwrap();
+        std::fs::write(part.with_extension("srt"), "broken subtitle").unwrap();
+        journal::Segment {
+            video: part.with_extension("partial.mp4"),
+            output: part.clone(),
+            audio: None,
+            origin: None,
+            size: Some((160, 90)),
+            phase: "complete".into(),
+        }
+        .save()
+        .unwrap();
+        journal::write_json(
+            &pending.join("session.json"),
+            &journal::Manifest {
+                join_segments: true,
+                phase: "interrupted".into(),
+                segment_seconds: 1,
+                sources: vec!["synthetic".into()],
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            pending.join("transcription-config.json"),
+            "invalid recognizer JSON",
+        )
+        .unwrap();
+        let mut saved = Vec::new();
+        assert!(journal::recover(&pending, |path| saved.push(path)).is_err());
+        let long_video = pending.join("screen_01.mp4");
+        assert!(saved.contains(&long_video));
+        assert!(part.is_file());
+        let complete = std::fs::read(&long_video).unwrap();
+        journal::valid_mp4(&long_video).unwrap();
+        std::fs::remove_file(pending.join("_internal/transcription-config.json")).unwrap();
+        std::fs::write(
+            part.with_extension("srt"),
+            "1\n00:00:00,100 --> 00:00:00,800\nĐã phục hồi\n\n",
+        )
+        .unwrap();
+        journal::recover(&pending, |_| {}).unwrap();
+        assert_eq!(complete, std::fs::read(&long_video).unwrap());
+        assert!(
+            std::fs::read_to_string(long_video.with_extension("srt"))
+                .unwrap()
+                .contains("Đã phục hồi")
+        );
+        assert!(!part.exists());
 
         let broken = root.join("broken");
         std::fs::create_dir(&broken).unwrap();

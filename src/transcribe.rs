@@ -337,8 +337,61 @@ fn infer(config: &Config, input: &Path, output: &Path) -> Result<Vec<Cue>, Error
     if !status.success() {
         return Err(format!("Whisper lỗi {status}. Chi tiết: {}", log.display()).into());
     }
-    parse(&std::fs::read(json)?)
+    parse(&std::fs::read(&json)?)
+        .map_err(|error| format!("Đọc kết quả Whisper {}: {error}", json.display()).into())
 }
+
+// Whisper can emit an isolated UTF-16 surrogate or malformed UTF-8 in text.
+// Replace only invalid Unicode; leave JSON syntax and numeric validation strict.
+fn repair_unicode(bytes: &[u8]) -> Vec<u8> {
+    fn unit(bytes: &[u8]) -> Option<u16> {
+        if bytes.len() < 6 || &bytes[..2] != b"\\u" {
+            return None;
+        }
+        u16::from_str_radix(std::str::from_utf8(&bytes[2..6]).ok()?, 16).ok()
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let bytes = text.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut inside = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        if inside && bytes[index] == b'\\' {
+            if let Some(value) = unit(&bytes[index..]) {
+                if (0xd800..=0xdbff).contains(&value) {
+                    if unit(bytes.get(index + 6..).unwrap_or_default())
+                        .is_some_and(|low| (0xdc00..=0xdfff).contains(&low))
+                    {
+                        output.extend_from_slice(&bytes[index..index + 12]);
+                        index += 12;
+                        continue;
+                    }
+                    output.extend_from_slice(b"\\ufffd");
+                    index += 6;
+                    continue;
+                }
+                if (0xdc00..=0xdfff).contains(&value) {
+                    output.extend_from_slice(b"\\ufffd");
+                    index += 6;
+                    continue;
+                }
+            }
+            // Consume escaped backslashes/quotes as a pair, so literal text
+            // such as "\\uD800" is not mistaken for an actual Unicode escape.
+            let end = (index + 2).min(bytes.len());
+            output.extend_from_slice(&bytes[index..end]);
+            index = end;
+            continue;
+        }
+        if bytes[index] == b'"' {
+            inside = !inside;
+        }
+        output.push(bytes[index]);
+        index += 1;
+    }
+    output
+}
+
 fn parse(bytes: &[u8]) -> Result<Vec<Cue>, Error> {
     #[derive(Deserialize)]
     struct Offsets {
@@ -354,7 +407,14 @@ fn parse(bytes: &[u8]) -> Result<Vec<Cue>, Error> {
     struct ResultData {
         transcription: Vec<Segment>,
     }
-    let data: ResultData = serde_json::from_slice(bytes)?;
+    let data: ResultData = serde_json::from_slice(bytes).or_else(|original| {
+        let repaired = repair_unicode(bytes);
+        if repaired == bytes {
+            Err(original)
+        } else {
+            serde_json::from_slice(&repaired)
+        }
+    })?;
     Ok(data
         .transcription
         .into_iter()
@@ -497,6 +557,26 @@ pub fn recover(folder: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_whisper_unicode_keeps_valid_text_and_timestamps() {
+        let json = br#"{"transcription":[{"offsets":{"from":123,"to":2345},"text":"hello \ud800 world \udc00 \ud83d\udd34 literal \\uD800"}]}"#;
+        let cues = parse(json).unwrap();
+        assert_eq!(cues[0].start, 123);
+        assert_eq!(cues[0].end, 2345);
+        assert_eq!(cues[0].text, "hello � world � 🔴 literal \\uD800");
+        let mut raw = br#"{"transcription":[{"offsets":{"from":0,"to":1000},"text":""#.to_vec();
+        raw.extend_from_slice("Tiếng Việt ".as_bytes());
+        raw.push(0xff);
+        raw.extend_from_slice(br#""}]}"#);
+        assert_eq!(parse(&raw).unwrap()[0].text, "Tiếng Việt �");
+        assert!(
+            parse(br#"{"transcription":[{"offsets":{"from":"wrong","to":2},"text":"\ud800"}]}"#)
+                .is_err()
+        );
+        assert!(
+            parse(br#"{"transcription":[{"offsets":{"from":0,"to":2},"text":"\u12"}]}"#).is_err()
+        );
+    }
     fn folder(label: &str) -> PathBuf {
         let path = std::env::current_dir()
             .unwrap()

@@ -291,19 +291,35 @@ fn run(
         }
         thread::sleep(Duration::from_millis(40));
     }
+    let mut media_ready = errors.is_empty();
+    // Save the long video before waiting for a potentially slow or failing SRT
+    // worker. Keep segments until the subtitle pass finishes or can be retried.
+    if media_ready && transcription.is_some() {
+        let _ = events.send(recorder::Event::Notice("Đang ghép thành video dài…".into()));
+        match crate::assemble::finish(&folder, true) {
+            Ok(result) => {
+                let _ = events.send(recorder::Event::VideosJoined(result.videos));
+            }
+            Err(error) => {
+                media_ready = false;
+                errors.push(format!("Hoàn tất video dài: {error}"));
+            }
+        }
+    }
     if let Some(transcription) = transcription {
         let _ = events.send(recorder::Event::Notice("Đang hoàn tất file SRT…".into()));
         if let Err(error) = transcription.finish() {
             errors.push(format!("Xuất SRT: {error}. Giữ WAV để phục hồi"));
         }
     }
-    if errors.is_empty() {
+    if media_ready {
         let _ = events.send(recorder::Event::Notice(
             "Đang ghép thành video dài… Vui lòng chờ lưu xong".into(),
         ));
-        match crate::assemble::finish(&folder) {
-            Ok(paths) => {
-                let _ = events.send(recorder::Event::VideosJoined(paths));
+        match crate::assemble::finish(&folder, !errors.is_empty()) {
+            Ok(result) => {
+                errors.extend(result.subtitle_errors);
+                let _ = events.send(recorder::Event::VideosJoined(result.videos));
             }
             Err(error) => errors.push(format!("Hoàn tất video dài: {error}")),
         }
@@ -318,7 +334,7 @@ fn run(
     journal::archive_internal(&folder)?;
     if !errors.is_empty() {
         return Err(format!(
-            "{}\nCác đoạn đã lưu được giữ tại {}",
+            "{}\nVideo và dữ liệu phục hồi được giữ tại {}",
             errors.join("\n"),
             folder.display()
         )
@@ -343,9 +359,22 @@ pub fn recover(folders: Vec<PathBuf>, events: mpsc::Sender<recorder::Event>) -> 
                 errors.push(format!("{}: {error}", folder.display()));
             }
         }
-        if errors.is_empty() {
-            videos.retain(|path| path.is_file());
+        videos.retain(|path| {
+            if !path.is_file() {
+                return false;
+            }
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            if let Some((source, _)) = stem.split_once("_part_") {
+                return !path.with_file_name(format!("{source}.mp4")).is_file();
+            }
+            true
+        });
+        videos.sort();
+        videos.dedup();
+        if !videos.is_empty() {
             let _ = events.send(recorder::Event::VideosJoined(videos));
+        }
+        if errors.is_empty() {
             let _ = events.send(recorder::Event::Saved(
                 folders.first().cloned().unwrap_or_default(),
             ));
