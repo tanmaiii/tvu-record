@@ -15,11 +15,97 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 const RATE: u64 = 48_000;
 const ALIGN: u64 = 4; // PCM16 stereo
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Source {
     pub label: String,
     pub id: Option<String>,
     pub loopback: bool,
+}
+
+/// Reads live peak levels only: no WAV, video, or transcript is created.
+pub struct LevelMonitor {
+    pub source: Source,
+    stop: Arc<AtomicBool>,
+    peak: Arc<AtomicU32>,
+    error: Arc<Mutex<Option<String>>>,
+    worker: thread::JoinHandle<()>,
+}
+impl LevelMonitor {
+    pub fn start(source: Source) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let peak = Arc::new(AtomicU32::new(0));
+        let error = Arc::new(Mutex::new(None));
+        let (worker_stop, worker_peak, worker_error, worker_source) =
+            (stop.clone(), peak.clone(), error.clone(), source.clone());
+        let worker = thread::spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), Error> {
+                    let _com = Com::new()?;
+                    let (client, _) = open_source(&worker_source)?;
+                    let capture = client.get_audiocaptureclient()?;
+                    client.start_stream()?;
+                    let mut bytes = Vec::new();
+                    let result = (|| -> Result<(), Error> {
+                        while !worker_stop.load(Ordering::Acquire) {
+                            while let Some(frames) = capture.get_next_packet_size()? {
+                                if frames == 0 || worker_stop.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                bytes.resize(frames as usize * ALIGN as usize, 0);
+                                let (count, _) = capture.read_from_device(&mut bytes)?;
+                                if count == 0 {
+                                    break;
+                                }
+                                worker_peak.fetch_max(
+                                    pcm_peak(&bytes[..count as usize * ALIGN as usize]),
+                                    Ordering::Relaxed,
+                                );
+                            }
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Ok(())
+                    })();
+                    let stopped = client.stop_stream();
+                    result?;
+                    stopped?;
+                    Ok(())
+                }))
+                .map_err(|_| "Luồng xem mức âm thanh dừng bất thường".to_owned())
+                .and_then(|result| result.map_err(|error| error.to_string()));
+            if let Err(error) = result {
+                *worker_error
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(error);
+            }
+        });
+        Self {
+            source,
+            stop,
+            peak,
+            error,
+            worker,
+        }
+    }
+    pub fn take_peak(&self) -> f32 {
+        self.peak.swap(0, Ordering::Relaxed) as f32 / 32768.0
+    }
+    pub fn error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+    pub fn is_finished(&self) -> bool {
+        self.worker.is_finished()
+    }
+}
+impl Drop for LevelMonitor {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 pub fn sources() -> Result<Vec<Source>, String> {
@@ -243,8 +329,7 @@ impl PacketTimeline {
     }
 }
 
-fn capture(source: &Source, session: &Session) -> Result<AudioFile, Error> {
-    let _com = Com::new()?;
+fn open_source(source: &Source) -> Result<(wasapi::AudioClient, String), Error> {
     let enumerator = wasapi::DeviceEnumerator::new()?;
     let direction = if source.loopback {
         wasapi::Direction::Render
@@ -255,10 +340,7 @@ fn capture(source: &Source, session: &Session) -> Result<AudioFile, Error> {
         Some(id) => enumerator.get_device(id)?,
         None => enumerator.get_default_device(direction)?,
     };
-    crate::journal::write_json(
-        &session.path.with_extension("source.json"),
-        &format!("{} — {}", source.label, device.get_friendlyname()?),
-    )?;
+    let name = format!("{} — {}", source.label, device.get_friendlyname()?);
     let mut client = device.get_iaudioclient()?;
     let format = wasapi::WaveFormat::new(16, 16, wasapi::SampleType::Int, RATE as usize, 2, None);
     client.initialize_client(
@@ -270,6 +352,13 @@ fn capture(source: &Source, session: &Session) -> Result<AudioFile, Error> {
         },
         None,
     )?;
+    Ok((client, name))
+}
+
+fn capture(source: &Source, session: &Session) -> Result<AudioFile, Error> {
+    let _com = Com::new()?;
+    let (client, name) = open_source(source)?;
+    crate::journal::write_json(&session.path.with_extension("source.json"), &name)?;
     let capture = client.get_audiocaptureclient()?;
     let mut wav = Wav::new(&session.path)?;
     let origin = clock()?;
@@ -559,6 +648,25 @@ mod tests {
 #[cfg(test)]
 mod windows_tests {
     use super::*;
+    #[test]
+    #[ignore = "Requires a Windows default render endpoint; monitors peaks only, writes no audio"]
+    fn live_level_monitor_starts_and_releases_the_endpoint() {
+        let monitor = LevelMonitor::start(Source {
+            label: "meter test".into(),
+            id: None,
+            loopback: true,
+        });
+        thread::sleep(Duration::from_millis(200));
+        assert!(monitor.error().is_none(), "{:?}", monitor.error());
+        assert!((0.0..=1.0).contains(&monitor.take_peak()));
+        monitor.stop();
+        let start = std::time::Instant::now();
+        while !monitor.is_finished() && start.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(monitor.is_finished());
+        assert!(monitor.error().is_none(), "{:?}", monitor.error());
+    }
     #[test]
     #[ignore = "Needs RUST_RECORDER_TEST_VIDEO and RUST_RECORDER_TEST_AUDIO pointing to local media fixtures"]
     fn merges_real_windows_video_and_wav() {

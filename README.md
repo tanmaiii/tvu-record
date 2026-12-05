@@ -73,7 +73,7 @@ Gói hiện chưa có chữ ký số hoặc bộ cài; Windows có thể hiển 
 - FPS có thể chọn 15/24/30/60; giới hạn tần suất capture và cấu hình encoder, không đảm bảo FPS cố định khi nguồn ít thay đổi.
 - Giao diện native egui, nền tối, dùng font Segoe UI của Windows để hỗ trợ tiếng Việt (dự phòng Arial/Tahoma).
 - Tick một hoặc nhiều màn hình/cửa sổ trong danh sách; bấm tên nguồn để xem trước trực tiếp, tối đa 4 lần/giây.
-- Chọn thư mục lưu; ứng dụng tạo `Recording_<timestamp>`. Tự lưu mỗi 15 phút thành `screen_01_part_00001.mp4`, `screen_01_part_00002.mp4`… cho từng nguồn.
+- Chọn thư mục lưu; ứng dụng tạo `Recording_<timestamp>`. Khi dừng, tự ghép thành một video dài cho mỗi nguồn: `screen_01.mp4`, `screen_02.mp4`… Trong lúc ghi vẫn tạo các đoạn tạm 15 phút để bảo vệ dữ liệu. Chỉ xóa các đoạn tạm sau khi mọi video dài đã được lưu và ghi nhận hoàn tất.
 - Các nguồn được ghi bằng H.264 và đồng thời thành các file riêng, chưa ghép vào một video hoặc đồng bộ chính xác từng frame. Bản ghi HEVC của phiên bản cũ vẫn có thể phục hồi bằng FFmpeg mà không mã hóa lại phần hình.
 - Xem trước tạm dừng trong lúc ghi để giảm tải.
 - Thu một WAV PCM16 stereo 48 kHz chung cho các màn hình trong mỗi đoạn 15 phút (khoảng 173 MB/đoạn). Khi chuyển đoạn hoặc dừng, FFmpeg ghép WAV vào từng video, bù độ lệch theo timestamp QPC. Phần hình được sao chép nguyên trạng, chỉ mã hóa âm thanh sang AAC.
@@ -91,6 +91,7 @@ Gói hiện chưa có chữ ký số hoặc bộ cài; Windows có thể hiển 
 - `transcript.srt` được cập nhật ngay trong lúc ghi, theo từng khoảng âm thanh 10 giây cộng thời gian xử lý. Mốc thời gian tính từ âm thanh đầu phiên.
 - `part_00001.srt` có mốc tương đối theo đoạn âm thanh; `screen_01_part_00001.srt` tương ứng từng video và bù độ lệch thời điểm bắt đầu hình/tiếng. Có thể mở video cùng phụ đề trùng tên trong trình phát hỗ trợ SRT.
 - Khi dừng, đợi nhận dạng và lưu hoàn tất để xuất cả phần âm thanh cuối. Nút **Mở vị trí file SRT** dẫn đến file của phiên.
+- Video dài có phụ đề cùng tên (`screen_01.srt`), được ghép theo thời lượng thực tế của từng đoạn video để giữ đúng mốc thời gian sau khi nối. `transcript.srt` vẫn giữ timeline âm thanh toàn phiên.
 - Nhận dạng bằng Whisper chạy tại máy, không gửi âm thanh lên dịch vụ. Cần tải runtime/model một lần bằng `powershell -ExecutionPolicy Bypass -File .\scripts\setup-whisper.ps1`; sau đó có thể chạy offline.
 - Khi mang ứng dụng sang máy khác, chép cả thư mục `runtime/whisper/Release` (CLI và DLL) và `models/ggml-base.bin` bên cạnh executable, giữ nguyên cấu trúc thư mục.
 - Nhận dạng dùng thêm CPU. Model base có thể nhận sai, nhất là giọng hát, tiếng ồn hoặc từ nằm ở ranh giới 10 giây; cần kiểm tra nội dung trước khi sử dụng. Chưa có khung hiển thị lời trực tiếp trong giao diện.
@@ -104,6 +105,7 @@ cargo test writes_srt_before_capture_ends_and_resumes_without_duplicates -- --ig
 ## Giới hạn hiện tại
 
 - Chọn một nguồn âm thanh: không thu, tiếng máy (WASAPI loopback), hoặc micro. Có thiết bị mặc định và danh sách thiết bị cụ thể. Chưa trộn đồng thời micro và tiếng máy.
+- Bật **Ghi âm thanh** và chọn thiết bị để xem mức âm thanh trực tiếp ngay cả khi chưa bấm ghi. Xem mức âm thanh không tạo file âm thanh hoặc phụ đề. Đổi thiết bị hoặc bấm **Làm mới** sẽ cập nhật nguồn theo dõi; khi bắt đầu ghi, đồng hồ mức âm thanh chuyển sang dữ liệu của phiên ghi.
 - Chưa có tạm dừng, phím tắt toàn cục, chọn vùng hoặc tùy chỉnh bitrate.
 - Ghi nhiều nguồn dùng thêm tài nguyên GPU/encoder; số nguồn thực tế phụ thuộc máy. Nếu một nguồn lỗi, ứng dụng yêu cầu dừng các nguồn còn lại, giữ các file hoàn tất và báo lỗi.
 - WAV được chia đoạn nên không tích tụ thành một WAV dài nhiều giờ.
@@ -121,7 +123,7 @@ cargo test writes_srt_before_capture_ends_and_resumes_without_duplicates -- --ig
 - `session.json` và từng `*.segment.json` được cập nhật bằng thay thế file nguyên tử. Âm thanh có timestamp riêng và checkpoint header WAV mỗi 5 giây.
 - Danh mục phiên lưu tại `%LOCALAPPDATA%\RustRecorder\sessions`. Khi mở lại ứng dụng, tự thử phục hồi phiên chưa xong; khóa độc quyền ngăn can thiệp phiên đang hoạt động ở instance khác. Có nút **Phục hồi phiên ghi dang dở…** để chọn thư mục thủ công.
 - Phục hồi được bản hình MP4 đã có metadata nhưng chưa ghép hoặc chưa đổi tên. File đang encode khi bị mất điện có thể thiếu `moov` và **không thể tự phục hồi**; giữ nguyên để xử lý riêng. Các đoạn đã lưu trước đó vẫn độc lập.
-- Hiện giữ các đoạn riêng, chưa ghép cả phiên thành một file nhiều giờ.
+- Khi dừng, tự nối các đoạn bằng FFmpeg stream copy, không mã hóa lại hình/tiếng. Cần thêm dung lượng tương đương video đang ghép và 1 GB dự trữ; nếu ghép lỗi, giữ các đoạn để phục hồi và thử lại. Các phiên mới tự ghép lại khi phục hồi. Phiên của bản cũ vẫn giữ cơ chế phục hồi cũ.
 - Chưa xác nhận ổn định 4–6 giờ. Có bài thử phần cứng rút ngắn chu kỳ để kiểm tra chuyển đoạn thực tế; cần soak test trên máy đích trước phiên quan trọng.
 
 ```powershell

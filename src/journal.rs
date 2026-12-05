@@ -55,6 +55,8 @@ pub fn write_json<T: Serialize>(path: &Path, data: &T) -> Result<(), Error> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
+    #[serde(default)]
+    pub join_segments: bool,
     pub phase: String,
     pub segment_seconds: u64,
     pub sources: Vec<String>,
@@ -252,6 +254,11 @@ pub fn recover(folder: &Path, mut saved: impl FnMut(PathBuf)) -> Result<(), Erro
     }
     let manifest_path = folder.join("session.json");
     let mut manifest: Manifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    if manifest.join_segments {
+        for output in crate::assemble::finish(folder)? {
+            saved(output);
+        }
+    }
     manifest.phase = "complete".into();
     write_json(&manifest_path, &manifest)?;
     archive_internal(folder)?;
@@ -426,6 +433,7 @@ mod tests {
         let root = folder("manifest");
         let path = root.join("session.json");
         let manifest = Manifest {
+            join_segments: false,
             phase: "interrupted".into(),
             segment_seconds: 900,
             sources: vec!["test".into()],

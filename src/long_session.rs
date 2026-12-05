@@ -208,6 +208,7 @@ fn run(
                 * if audio.is_some() { 2 } else { 1 },
     )?;
     let mut manifest = journal::Manifest {
+        join_segments: true,
         phase: "recording".into(),
         segment_seconds: interval.as_secs(),
         sources: sources
@@ -283,9 +284,9 @@ fn run(
                 );
                 pending = Some(std::mem::replace(&mut active, next));
                 index += 1;
-                let _ = events.send(recorder::Event::Notice(format!(
-                    "Đang ghi đoạn {index} • đoạn trước đang được lưu"
-                )));
+                let _ = events.send(recorder::Event::Notice(
+                    "Đang ghi • đang lưu dữ liệu dự phòng".into(),
+                ));
             }
         }
         thread::sleep(Duration::from_millis(40));
@@ -294,6 +295,17 @@ fn run(
         let _ = events.send(recorder::Event::Notice("Đang hoàn tất file SRT…".into()));
         if let Err(error) = transcription.finish() {
             errors.push(format!("Xuất SRT: {error}. Giữ WAV để phục hồi"));
+        }
+    }
+    if errors.is_empty() {
+        let _ = events.send(recorder::Event::Notice(
+            "Đang ghép thành video dài… Vui lòng chờ lưu xong".into(),
+        ));
+        match crate::assemble::finish(&folder) {
+            Ok(paths) => {
+                let _ = events.send(recorder::Event::VideosJoined(paths));
+            }
+            Err(error) => errors.push(format!("Hoàn tất video dài: {error}")),
         }
     }
     manifest.phase = if errors.is_empty() {
@@ -319,17 +331,21 @@ fn run(
 pub fn recover(folders: Vec<PathBuf>, events: mpsc::Sender<recorder::Event>) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut errors = Vec::new();
+        let mut videos = Vec::new();
         let _ = events.send(recorder::Event::Notice(
             "Đang kiểm tra và phục hồi các đoạn dang dở…".into(),
         ));
         for folder in &folders {
             if let Err(error) = journal::recover(folder, |path| {
+                videos.push(path.clone());
                 let _ = events.send(recorder::Event::SegmentSaved(path));
             }) {
                 errors.push(format!("{}: {error}", folder.display()));
             }
         }
         if errors.is_empty() {
+            videos.retain(|path| path.is_file());
+            let _ = events.send(recorder::Event::VideosJoined(videos));
             let _ = events.send(recorder::Event::Saved(
                 folders.first().cloned().unwrap_or_default(),
             ));
@@ -420,7 +436,7 @@ mod tests {
         let recovery = root.join("recovery-test");
         std::fs::create_dir(&recovery).unwrap();
         let video = recovery.join("screen_01_part_00001.partial.mp4");
-        std::fs::copy(&saved[0], &video).unwrap();
+        std::fs::copy(root.join("screen_01.mp4"), &video).unwrap();
         let output = recovery.join("screen_01_part_00001.mp4");
         journal::Segment {
             video: video.clone(),
@@ -435,6 +451,7 @@ mod tests {
         journal::write_json(
             &recovery.join("session.json"),
             &journal::Manifest {
+                join_segments: false,
                 phase: "interrupted".into(),
                 segment_seconds: 8,
                 sources: vec!["test".into()],

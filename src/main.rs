@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod assemble;
 mod audio;
 mod icons;
 mod journal;
@@ -50,6 +51,9 @@ struct RecorderApp {
     capture_audio: bool,
     audio_level: f32,
     audio_level_updated: Option<Instant>,
+    audio_monitor: Option<audio::LevelMonitor>,
+    retiring_audio_monitors: Vec<audio::LevelMonitor>,
+    audio_monitor_error: Option<String>,
     transcribe_enabled: bool,
     transcript_language: String,
     transcript_file: Option<PathBuf>,
@@ -86,6 +90,9 @@ impl Default for RecorderApp {
             capture_audio: false,
             audio_level: 0.0,
             audio_level_updated: None,
+            audio_monitor: None,
+            retiring_audio_monitors: Vec::new(),
+            audio_monitor_error: None,
             transcribe_enabled: true,
             transcript_language: "vi".into(),
             transcript_file: None,
@@ -99,6 +106,45 @@ impl Default for RecorderApp {
 }
 
 impl RecorderApp {
+    fn stop_audio_monitor(&mut self) {
+        if let Some(monitor) = self.audio_monitor.take() {
+            monitor.stop();
+            self.retiring_audio_monitors.push(monitor);
+        }
+        self.audio_level = 0.0;
+        self.audio_level_updated = None;
+        self.audio_monitor_error = None;
+    }
+
+    fn sync_audio_monitor(&mut self) {
+        self.retiring_audio_monitors
+            .retain(|monitor| !monitor.is_finished());
+        let desired = if self.capture_audio && self.recordings.is_empty() && !self.close_after_stop
+        {
+            self.audio_selected
+                .checked_sub(1)
+                .and_then(|index| self.audio_sources.get(index))
+                .cloned()
+        } else {
+            None
+        };
+        if self.audio_monitor.as_ref().map(|monitor| &monitor.source) != desired.as_ref() {
+            self.stop_audio_monitor();
+            if let Some(source) = desired {
+                self.audio_monitor = Some(audio::LevelMonitor::start(source));
+            }
+        }
+        if let Some(monitor) = &self.audio_monitor {
+            self.audio_monitor_error = monitor.error();
+            self.audio_level = if self.audio_monitor_error.is_some() {
+                0.0
+            } else {
+                monitor.take_peak()
+            };
+            self.audio_level_updated = Some(Instant::now());
+        }
+    }
+
     fn toggle_theme(&mut self, ctx: &egui::Context) {
         self.dark_mode = !self.dark_mode;
         ui::set_theme(ctx, self.dark_mode);
@@ -112,6 +158,7 @@ impl RecorderApp {
         }
     }
     fn request_close(&mut self, ctx: &egui::Context) {
+        self.stop_audio_monitor();
         self.stop_preview();
         if self.recordings.is_empty() && self.retiring_previews.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -177,7 +224,7 @@ impl RecorderApp {
             return;
         }
         let Some(folder) = rfd::FileDialog::new()
-            .set_title("Chọn thư mục lưu phiên ghi theo đoạn")
+            .set_title("Chọn thư mục lưu video")
             .pick_folder()
         else {
             return;
@@ -217,6 +264,7 @@ impl RecorderApp {
             .as_ref()
             .map(|_| folder.join("transcript.srt"));
         self.stop_preview();
+        self.stop_audio_monitor();
         self.saved.clear();
         self.recordings.clear();
         self.stopping = false;
@@ -243,7 +291,7 @@ impl RecorderApp {
             worker: Some(worker),
             result: None,
         });
-        self.message = "Đang khởi tạo • tự lưu mỗi 15 phút".into();
+        self.message = "Đang khởi tạo • lưu thành một video dài khi dừng".into();
     }
     fn recover_sessions(&mut self, folders: Vec<PathBuf>) {
         if folders.is_empty() {
@@ -329,11 +377,9 @@ impl RecorderApp {
             }
             while let Ok(event) = recording.events.try_recv() {
                 match event {
+                    recorder::Event::VideosJoined(paths) => self.saved = paths,
                     recorder::Event::SegmentSaved(path) => {
-                        self.message = format!(
-                            "Đã lưu {}",
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        );
+                        self.message = "Đang lưu dữ liệu ghi…".into();
                         self.saved.push(path);
                     }
                     recorder::Event::AudioLevel(level) => {
@@ -394,7 +440,7 @@ impl RecorderApp {
             self.started = None;
             self.stopping = false;
             if errors.is_empty() {
-                self.message = format!("Đã lưu {} đoạn video", self.saved.len());
+                self.message = format!("Đã lưu {} video", self.saved.len());
             } else {
                 self.report_error(format!(
                     "Đã lưu {} video. Lỗi: {}",
@@ -435,7 +481,9 @@ impl eframe::App for RecorderApp {
             ui::set_theme(ctx, self.dark_mode);
         }
         self.poll(ctx);
+        self.sync_audio_monitor();
         if ctx.input(|input| input.viewport().close_requested()) {
+            self.stop_audio_monitor();
             self.stop_preview();
             if !self.recordings.is_empty() || !self.retiring_previews.is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

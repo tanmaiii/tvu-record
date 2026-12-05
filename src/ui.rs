@@ -392,7 +392,7 @@ impl RecorderApp {
                 text(
                     ui,
                     rect(x + w * 0.53, y, w * 0.47, 22.0),
-                    "Tự lưu mỗi 15 phút · Mỗi màn hình lưu thành các đoạn riêng.",
+                    "Khi dừng: một video dài cho mỗi màn hình.",
                     10.0,
                     p.muted,
                 );
@@ -457,6 +457,7 @@ impl RecorderApp {
                     {
                         match audio::sources() {
                             Ok(sources) => {
+                                self.stop_audio_monitor();
                                 self.audio_sources = sources;
                                 self.audio_selected = usize::from(!self.audio_sources.is_empty());
                             }
@@ -478,7 +479,10 @@ impl RecorderApp {
                     egui::Stroke::new(1.0_f32, p.line),
                 );
                 let half = (w - 16.0) / 2.0;
-                let active = self.capture_audio && !ready && !self.stopping;
+                let active = self.capture_audio
+                    && self.audio_selected > 0
+                    && !self.stopping
+                    && !self.close_after_stop;
                 let fresh = self
                     .audio_level_updated
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(500));
@@ -492,8 +496,14 @@ impl RecorderApp {
                 } else {
                     -60.0
                 };
-                let label = if !active {
-                    "Chưa thu âm".into()
+                let label = if !self.capture_audio {
+                    "Chưa bật âm thanh".into()
+                } else if self.stopping || self.close_after_stop {
+                    "Đang lưu…".into()
+                } else if self.audio_selected == 0 {
+                    "Chọn thiết bị".into()
+                } else if self.audio_monitor_error.is_some() {
+                    "Lỗi thiết bị".into()
                 } else if !fresh {
                     "Chờ tín hiệu…".into()
                 } else if peak < 0.0001 {
@@ -501,6 +511,14 @@ impl RecorderApp {
                 } else {
                     format!("{db:.1} dBFS")
                 };
+                if let Some(error) = &self.audio_monitor_error {
+                    ui.interact(
+                        rect(x, y + 102.0, half, 28.0),
+                        ui.id().with("audio-monitor-error"),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(error);
+                }
                 text(
                     ui,
                     rect(x, y + 102.0, 130.0, 18.0),

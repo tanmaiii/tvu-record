@@ -83,6 +83,7 @@ pub fn sources() -> Result<Vec<Source>, Error> {
 }
 
 pub enum Event {
+    VideosJoined(Vec<PathBuf>),
     AudioLevel(f32),
     Recording,
     SegmentSaved(PathBuf),
