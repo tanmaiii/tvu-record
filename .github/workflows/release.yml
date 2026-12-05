@@ -39,12 +39,17 @@ jobs:
           name: tvu-record-windows-x64
           path: dist/*
           if-no-files-found: error
-      - name: Create draft GitHub release
+      - name: Attach build to GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $assets = (Get-ChildItem dist -File).FullName
-          gh release create $env:GITHUB_REF_NAME @assets --verify-tag --draft --generate-notes --title "TVU Record $env:GITHUB_REF_NAME"
-          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
+          gh release view $env:GITHUB_REF_NAME --json id *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME @assets --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME @assets --verify-tag --draft --generate-notes --title "TVU Record $env:GITHUB_REF_NAME"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Release asset upload failed.' }

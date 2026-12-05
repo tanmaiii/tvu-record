@@ -63,7 +63,7 @@ git tag v0.1.2
 git push origin v0.1.2
 ```
 
-Workflow tạo **bản nháp** tại https://github.com/tanmaiii/tvu-record/releases có ZIP và SHA256. Tải ZIP xuống, giải nén vào thư mục khác và thử ghi hình, âm thanh, xuất SRT. Sau khi kiểm tra, chọn **Publish release** để người dùng tải về. Các lần phát hành tiếp theo cần tăng `version` trong `Cargo.toml` và dùng tag mới tương ứng.
+Workflow đính kèm ZIP và SHA256 vào bản phát hành của tag nếu đã có; nếu chưa có thì tạo **bản nháp** tại https://github.com/tanmaiii/tvu-record/releases. Mở đúng bản nháp do Actions tạo, tải ZIP xuống và thử ghi hình, âm thanh, xuất SRT, sau đó chọn **Publish release**. Không tạo thêm bản phát hành trống cùng tag. Người dùng tải file `tvu-record-<version>-windows-x64.zip` trong **Assets**; hai mục **Source code** chỉ chứa mã nguồn. Các lần phát hành tiếp theo cần tăng `version` trong `Cargo.toml` và dùng tag mới tương ứng.
 
 Gói hiện chưa có chữ ký số hoặc bộ cài; Windows có thể hiển thị cảnh báo ứng dụng chưa được nhận diện. Cần kiểm tra trên máy Windows khác trước khi công bố. Quy trình đóng gói cần Internet để tải tài nguyên và giấy phép.
 
