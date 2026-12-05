@@ -24,7 +24,10 @@ jobs:
         run: |
           $manifest = Get-Content Cargo.toml -Raw
           $version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag must match Cargo.toml version.' }
+          if (-not $version) { throw 'Cannot read package version from Cargo.toml.' }
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Release tag '$env:GITHUB_REF_NAME' does not match Cargo.toml version '$version'. Expected tag: v$version. Update Cargo.toml and Cargo.lock before creating a new tag."
+          }
       - name: Run tests
         run: cargo test --locked
       - name: Build portable ZIP with Whisper

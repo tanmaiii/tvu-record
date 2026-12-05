@@ -52,15 +52,15 @@ Tạo gói portable cho người dùng Windows x64:
 powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
 ```
 
-Kết quả: `dist/tvu-record-0.1.0-windows-x64.zip` và file kiểm tra SHA256. ZIP chứa ứng dụng, Whisper CLI/DLL, model, FFmpeg, hướng dẫn và giấy phép đi kèm. Người dùng giải nén toàn bộ rồi mở `tvu-record.exe`, không cần cài Rust hoặc tải model riêng. Không đưa model vào Git; đính kèm ZIP trong GitHub Releases.
+Kết quả: `dist/tvu-record-0.1.2-windows-x64.zip` và file kiểm tra SHA256. ZIP chứa ứng dụng, Whisper CLI/DLL, model, FFmpeg, hướng dẫn và giấy phép đi kèm. Người dùng giải nén toàn bộ rồi mở `tvu-record.exe`, không cần cài Rust hoặc tải model riêng. Không đưa model vào Git; đính kèm ZIP trong GitHub Releases.
 
 Workflow `.github/workflows/release.yml` chạy trên Windows, kiểm tra bằng `cargo test --locked`, build và đóng gói. Có thể chạy thủ công tại **Actions → Package Windows release → Run workflow**, rồi tải gói trong phần Artifacts của lần chạy.
 
 Để tạo bản phát hành, commit và push các thay đổi trước, sau đó đẩy tag trùng phiên bản trong `Cargo.toml`:
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 Workflow tạo **bản nháp** tại https://github.com/tanmaiii/tvu-record/releases có ZIP và SHA256. Tải ZIP xuống, giải nén vào thư mục khác và thử ghi hình, âm thanh, xuất SRT. Sau khi kiểm tra, chọn **Publish release** để người dùng tải về. Các lần phát hành tiếp theo cần tăng `version` trong `Cargo.toml` và dùng tag mới tương ứng.
