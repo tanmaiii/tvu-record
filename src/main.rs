@@ -180,14 +180,17 @@ impl RecorderApp {
             self.retiring_previews.push(preview);
         }
     }
-    fn focus(&mut self, index: usize) {
+    fn focus(&mut self, index: usize, ctx: &egui::Context) {
         self.stop_preview();
         self.focused = Some(index);
         self.texture = None;
         self.preview_message = "Đang tải xem trước…".into();
-        self.preview = Some(preview::Session::start(self.sources[index].clone()));
+        self.preview = Some(preview::Session::start(
+            self.sources[index].clone(),
+            ctx.clone(),
+        ));
     }
-    fn refresh_sources(&mut self) {
+    fn refresh_sources(&mut self, ctx: &egui::Context) {
         self.stop_preview();
         match recorder::sources() {
             Ok(sources) => {
@@ -205,7 +208,7 @@ impl RecorderApp {
                 self.focused = None;
                 if !self.sources.is_empty() {
                     self.selected[0] = true;
-                    self.focus(0);
+                    self.focus(0, ctx);
                 }
             }
             Err(error) => self.report_error(format!("Không tải được nguồn ghi: {error}")),
@@ -453,7 +456,7 @@ impl RecorderApp {
             if !self.close_after_stop
                 && let Some(index) = self.focused
             {
-                self.focus(index);
+                self.focus(index, ctx);
             }
         }
         if self.close_after_stop && self.recordings.is_empty() && self.retiring_previews.is_empty()
@@ -742,7 +745,7 @@ fn main() -> eframe::Result {
             configure_style(&creation.egui_ctx);
             let mut app = RecorderApp::default();
             ui::set_theme(&creation.egui_ctx, app.dark_mode);
-            app.refresh_sources();
+            app.refresh_sources(&creation.egui_ctx);
             match audio::sources() {
                 Ok(sources) => app.audio_sources = sources,
                 Err(error) => {

@@ -1,48 +1,93 @@
 # TVU Record
 
-Dự án Rust độc lập dành cho Windows, nằm cạnh mã C# hiện có. Không thay đổi solution, cấu hình hay dữ liệu KaraokeApp.
+Ứng dụng ghi màn hình/cửa sổ dành cho Windows, viết bằng Rust và chạy độc lập với KaraokeApp.
 
-## Chạy
+## Cách chạy
 
-Yêu cầu Windows 10/11 có hỗ trợ Windows Graphics Capture, Rust toolchain MSVC và Visual Studio Build Tools (Desktop development with C++).
+### Chạy từ gói ZIP
 
-```powershell
-cd D:\Workspace\CNTT\tvu-record
-cargo run
-```
+1. Tải `tvu-record-<version>-windows-x64.zip` trong **Assets** tại [GitHub Releases](https://github.com/tanmaiii/tvu-record/releases). Hai mục **Source code** chỉ chứa mã nguồn.
+2. Giải nén toàn bộ ZIP rồi mở `tvu-record.exe`.
+3. Giữ nguyên `runtime` và `models` bên cạnh `.exe`. Gói đầy đủ đã kèm FFmpeg, Whisper CLI/DLL và model; không cần cài Rust, .NET hoặc Python.
 
-Đóng gói executable tối ưu:
+### Build và chạy từ mã nguồn
 
-```powershell
-cargo build --release
-```
+Yêu cầu Windows 10/11 x64 hỗ trợ Windows Graphics Capture, Rust toolchain MSVC và Visual Studio Build Tools với workload **Desktop development with C++**, kèm Windows SDK. Cần Internet để tải thư viện và tài nguyên lần đầu.
 
-File chạy: `target\release\tvu-record.exe`. Không cần .NET hoặc Python. Ghép hình và tiếng dùng FFmpeg kèm trong gói phát hành. Khi chạy từ mã nguồn, cài công cụ này một lần:
+Mở PowerShell và chạy (thay đường dẫn nếu dự án nằm ở nơi khác):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-ffmpeg.ps1
-```
-
-### Build kèm Whisper và model để xuất SRT
-
-Thay vì chỉ chạy `cargo build --release`, dùng lệnh sau tại thư mục dự án:
-
-```powershell
+cd D:\workspace\tvu-record
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 .\target\release\tvu-record.exe
 ```
 
-Script tự tải Whisper CLI, model và FFmpeg nếu chưa có (cần Internet lần đầu), build ứng dụng, rồi chép CLI, các DLL và model vào cạnh file `.exe`. Những lần build sau dùng lại dữ liệu đã tải. Lệnh `cargo build` trực tiếp vẫn chỉ biên dịch ứng dụng.
+Script tự cài Whisper CLI/model và FFmpeg nếu thiếu, chạy `cargo build --release --locked`, rồi chép tài nguyên vào `target\release`. Những lần sau dùng lại dữ liệu đã tải.
 
-Khi mang sang máy khác, chép đủ ba mục từ `target\release`, giữ nguyên cấu trúc:
+Để cài từng thành phần và chạy bản phát triển:
+
+```powershell
+cd D:\workspace\tvu-record
+# Ghép tiếng vào video và nối các đoạn ghi:
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-ffmpeg.ps1
+# Nhận dạng tiếng nói để xuất SRT:
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-whisper.ps1
+cargo run --locked
+```
+
+Sau khi cài đủ tài nguyên, có thể chỉ build và chạy Release:
+
+```powershell
+cargo build --release --locked
+.\target\release\tvu-record.exe
+```
+
+`cargo build` trực tiếp chỉ biên dịch, không tải hoặc chép runtime/model. Khi chạy trên máy phát triển, ứng dụng cũng tìm tài nguyên trong thư mục dự án. Để mang sang máy khác, dùng script build/đóng gói và chép đủ cấu trúc từ `target\release`:
 
 ```text
 tvu-record.exe
-runtime/whisper/Release/   (Whisper CLI và các DLL)
-models/ggml-base.bin
+runtime/
+  ffmpeg/                 (giữ toàn bộ thư mục, gồm bin/ffmpeg.exe và bin/ffprobe.exe)
+  whisper/Release/        (Whisper CLI và các DLL)
+models/
+  ggml-base.bin
 ```
 
-Model nằm trong thư mục riêng, không được nhúng vào `.exe`. Máy nhận có thể xuất SRT offline sau khi chép đủ các mục trên.
+Model không nhúng vào `.exe`. Sau khi có đủ tài nguyên, nhận dạng SRT chạy offline. `ExecutionPolicy Bypass` ở các lệnh trên chỉ áp dụng cho tiến trình PowerShell được gọi, không đổi chính sách lâu dài của máy.
+
+### Ghi hình và xuất SRT
+
+1. Chọn thư mục lưu, tick màn hình/cửa sổ cần ghi; bấm tên nguồn để xem trước.
+2. Chọn FPS ghi. Bật **Ghi âm thanh** và chọn tiếng máy hoặc micro nếu cần tiếng.
+3. Bật **Xuất lời nói ra SRT có thời gian** và chọn ngôn ngữ nếu cần phụ đề.
+4. Bắt đầu ghi. Khi dừng, đợi ghép video và nhận dạng hoàn tất trước khi đóng ứng dụng.
+5. Mở thư mục kết quả để lấy video và phụ đề cùng tên.
+
+### Lỗi thiếu công cụ và phục hồi phiên
+
+**Thiếu Whisper CLI/model:** chạy `setup-whisper.ps1` như trên. Kiểm tra có cả `runtime\whisper\Release\whisper-cli.exe` và `models\ggml-base.bin`. Với bản portable, giữ đủ tài nguyên cạnh `.exe`.
+
+**Thiếu FFmpeg để ghép âm thanh:** chạy `setup-ffmpeg.ps1` như trên, rồi kiểm tra:
+
+```powershell
+.\runtime\ffmpeg\bin\ffmpeg.exe -version
+.\runtime\ffmpeg\bin\ffprobe.exe -version
+```
+
+Nếu script báo **API rate limit exceeded**, GitHub đang giới hạn lượt gọi API. Thử lại sau hoặc dùng gói ZIP đầy đủ đã kèm FFmpeg. Cài FFmpeg trong `PATH` chưa đủ: bản hiện tại tìm tại `runtime\ffmpeg\bin` trong thư mục ứng dụng hoặc dự án.
+
+**Tải model bị chậm hoặc gián đoạn:** chạy `setup-whisper.ps1` trước để tạo thư mục và cài CLI. Nếu bước tải model chưa hoàn tất, dừng script bằng Ctrl+C rồi tải lại bằng:
+
+```powershell
+curl.exe --fail --location --retry 3 --output .\models\ggml-base.bin.downloading "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+if ($LASTEXITCODE -eq 0) {
+    Move-Item -LiteralPath .\models\ggml-base.bin.downloading -Destination .\models\ggml-base.bin -Force
+}
+```
+
+Sau khi bổ sung công cụ/model, không cần build lại ứng dụng.
+
+**Phiên ghi đã báo lỗi ghép:** giữ nguyên thư mục `Recording_<timestamp>`, các file `.partial.mp4`, `.wav` và dữ liệu phục hồi. Cài đủ công cụ, chọn **Phục hồi phiên ghi dang dở…**, chọn thư mục phiên (ví dụ `D:\Recording_1796607325534`) rồi đợi hoàn tất. Không xóa file tạm trước khi phục hồi xong.
 
 ## Đóng gói và phát hành trên GitHub
 
@@ -52,15 +97,15 @@ Tạo gói portable cho người dùng Windows x64:
 powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
 ```
 
-Kết quả: `dist/tvu-record-0.1.2-windows-x64.zip` và file kiểm tra SHA256. ZIP chứa ứng dụng, Whisper CLI/DLL, model, FFmpeg, hướng dẫn và giấy phép đi kèm. Người dùng giải nén toàn bộ rồi mở `tvu-record.exe`, không cần cài Rust hoặc tải model riêng. Không đưa model vào Git; đính kèm ZIP trong GitHub Releases.
+Kết quả: `dist/tvu-record-<version>-windows-x64.zip` và file kiểm tra SHA256. ZIP chứa ứng dụng, Whisper CLI/DLL, model, FFmpeg, hướng dẫn và giấy phép đi kèm. Người dùng giải nén toàn bộ rồi mở `tvu-record.exe`, không cần cài Rust hoặc tải model riêng. Không đưa model vào Git; đính kèm ZIP trong GitHub Releases.
 
 Workflow `.github/workflows/release.yml` chạy trên Windows, kiểm tra bằng `cargo test --locked`, build và đóng gói. Có thể chạy thủ công tại **Actions → Package Windows release → Run workflow**, rồi tải gói trong phần Artifacts của lần chạy.
 
 Để tạo bản phát hành, commit và push các thay đổi trước, sau đó đẩy tag trùng phiên bản trong `Cargo.toml`:
 
 ```powershell
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
 Workflow đính kèm ZIP và SHA256 vào bản phát hành của tag nếu đã có; nếu chưa có thì tạo **bản nháp** tại https://github.com/tanmaiii/tvu-record/releases. Mở đúng bản nháp do Actions tạo, tải ZIP xuống và thử ghi hình, âm thanh, xuất SRT, sau đó chọn **Publish release**. Không tạo thêm bản phát hành trống cùng tag. Người dùng tải file `tvu-record-<version>-windows-x64.zip` trong **Assets**; hai mục **Source code** chỉ chứa mã nguồn. Các lần phát hành tiếp theo cần tăng `version` trong `Cargo.toml` và dùng tag mới tương ứng.
@@ -72,7 +117,7 @@ Gói hiện chưa có chữ ký số hoặc bộ cài; Windows có thể hiển 
 - Bố cục hai cột: bảng nguồn ghi (độ phân giải/vị trí) bên trái, xem trước bên phải; nhóm âm thanh/FPS và nút điều khiển phía dưới. Có tab màn hình/cửa sổ và chọn tất cả màn hình.
 - FPS có thể chọn 15/24/30/60; giới hạn tần suất capture và cấu hình encoder, không đảm bảo FPS cố định khi nguồn ít thay đổi.
 - Giao diện native egui, nền tối, dùng font Segoe UI của Windows để hỗ trợ tiếng Việt (dự phòng Arial/Tahoma).
-- Tick một hoặc nhiều màn hình/cửa sổ trong danh sách; bấm tên nguồn để xem trước trực tiếp, tối đa 4 lần/giây.
+- Tick một hoặc nhiều màn hình/cửa sổ trong danh sách; bấm tên nguồn để xem trước trực tiếp, tối đa 30 lần/giây, cập nhật giao diện khi có khung hình mới.
 - Chọn thư mục lưu; ứng dụng tạo `Recording_<timestamp>`. Khi dừng, tự ghép thành một video dài cho mỗi nguồn: `screen_01.mp4`, `screen_02.mp4`… Trong lúc ghi vẫn tạo các đoạn tạm 15 phút để bảo vệ dữ liệu. Chỉ xóa các đoạn tạm sau khi mọi video dài đã được lưu và ghi nhận hoàn tất.
 - Các nguồn được ghi bằng H.264 và đồng thời thành các file riêng, chưa ghép vào một video hoặc đồng bộ chính xác từng frame. Bản ghi HEVC của phiên bản cũ vẫn có thể phục hồi bằng FFmpeg mà không mã hóa lại phần hình.
 - Xem trước tạm dừng trong lúc ghi để giảm tải.
@@ -142,7 +187,7 @@ cargo test rotates_real_recordings_and_recovers_a_finalized_segment -- --ignored
 - `src/transcribe.rs`: xử lý Whisper theo đoạn, lưu tiến độ và xuất SRT theo timeline.
 - `src/main.rs`: giao diện và trạng thái ứng dụng.
 - `src/recorder.rs`: worker, vòng đời capture và hoàn tất encoder.
-- `src/audio.rs`: danh sách thiết bị, thu WASAPI, WAV và ghép tiếng vào MP4 bằng Windows.
+- `src/audio.rs`: danh sách thiết bị, thu WASAPI, WAV và ghép tiếng vào MP4 bằng FFmpeg.
 - `src/preview.rs`: capture xem trước, thu nhỏ ảnh và gửi qua kênh có giới hạn bộ đệm.
 - `Cargo.lock`: khóa phiên bản thư viện để build nhất quán.
 

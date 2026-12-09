@@ -631,7 +631,7 @@ impl RecorderApp {
                 })
                 .clicked()
                 {
-                    self.refresh_sources();
+                    self.refresh_sources(ctx);
                 }
                 text(
                     ui,
@@ -737,7 +737,7 @@ impl RecorderApp {
                         });
                 });
                 if let Some(i) = focus {
-                    self.focus(i);
+                    self.focus(i, ctx);
                 }
                 let preview = rect(
                     right.left() + 14.0,

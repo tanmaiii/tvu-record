@@ -17,16 +17,18 @@ pub enum Event {
 }
 
 struct Preview {
+    repaint: eframe::egui::Context,
     sender: mpsc::SyncSender<Event>,
     last_frame: Option<Instant>,
 }
 
 impl GraphicsCaptureApiHandler for Preview {
-    type Flags = mpsc::SyncSender<Event>;
+    type Flags = (mpsc::SyncSender<Event>, eframe::egui::Context);
     type Error = Error;
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Error> {
         Ok(Self {
-            sender: ctx.flags,
+            sender: ctx.flags.0,
+            repaint: ctx.flags.1,
             last_frame: None,
         })
     }
@@ -37,7 +39,7 @@ impl GraphicsCaptureApiHandler for Preview {
     ) -> Result<(), Error> {
         if self
             .last_frame
-            .is_some_and(|time| time.elapsed() < Duration::from_millis(250))
+            .is_some_and(|time| time.elapsed() < Duration::from_secs_f64(1.0 / 30.0))
         {
             return Ok(());
         }
@@ -60,9 +62,13 @@ impl GraphicsCaptureApiHandler for Preview {
                 pixels[target + 3] = 255;
             }
         }
-        let _ = self
+        if self
             .sender
-            .try_send(Event::Image(output_width, output_height, pixels));
+            .try_send(Event::Image(output_width, output_height, pixels))
+            .is_ok()
+        {
+            self.repaint.request_repaint();
+        }
         Ok(())
     }
 }
@@ -74,18 +80,20 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(source: Source) -> Self {
+    pub fn start(source: Source, repaint: eframe::egui::Context) -> Self {
         let (sender, events) = mpsc::sync_channel(1);
         let (stop, receiver) = mpsc::channel();
         let worker = thread::spawn(move || {
             let result = (|| -> Result<(), Error> {
                 let control = match source {
-                    Source::Monitor(item, _) => {
-                        Preview::start_free_threaded(settings(item, sender.clone()))?
-                    }
-                    Source::Window(item, _) => {
-                        Preview::start_free_threaded(settings(item, sender.clone()))?
-                    }
+                    Source::Monitor(item, _) => Preview::start_free_threaded(settings(
+                        item,
+                        (sender.clone(), repaint.clone()),
+                    ))?,
+                    Source::Window(item, _) => Preview::start_free_threaded(settings(
+                        item,
+                        (sender.clone(), repaint.clone()),
+                    ))?,
                 };
                 while !control.is_finished() {
                     if !matches!(
@@ -100,6 +108,7 @@ impl Session {
             })();
             if let Err(error) = result {
                 let _ = sender.try_send(Event::Failed(error.to_string()));
+                repaint.request_repaint();
             }
         });
         Self {
